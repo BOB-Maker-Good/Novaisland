@@ -1,6 +1,5 @@
 package com.connor.novaisland
 
-import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -21,7 +20,6 @@ class MainActivity : Activity() {
     private lateinit var root: LinearLayout
     private lateinit var overlayStatus: TextView
     private lateinit var notificationStatus: TextView
-    private lateinit var phoneStatus: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,7 +65,6 @@ class MainActivity : Activity() {
         })
         overlayStatus = statusLine(statusCard, "Display over other apps")
         notificationStatus = statusLine(statusCard, "Notification access")
-        phoneStatus = statusLine(statusCard, "Call status permission")
         page.addView(statusCard)
 
         addSectionTitle(page, "MAKE IT LIVE")
@@ -76,13 +73,6 @@ class MainActivity : Activity() {
         }
         addAction(page, "Enable notification access", "Needed for music sessions, previews and quick replies.") {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        }
-        addAction(page, "Allow call status", "Optional. Used only to show incoming and active call status.") {
-            if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(Manifest.permission.READ_PHONE_STATE), 202)
-            } else {
-                Toast.makeText(this, "Call status permission is already allowed.", Toast.LENGTH_SHORT).show()
-            }
         }
         addAction(page, "Start Nova Island", "Keep the live pill running on top of your apps.") {
             if (!Settings.canDrawOverlays(this)) {
@@ -136,8 +126,6 @@ class MainActivity : Activity() {
         overlayStatus.text = statusText("Overlay permission", Settings.canDrawOverlays(this))
         val enabledListeners = android.provider.Settings.Secure.getString(contentResolver, "enabled_notification_listeners").orEmpty()
         notificationStatus.text = statusText("Notification access", enabledListeners.contains(packageName))
-        val phoneAllowed = Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
-        phoneStatus.text = statusText("Call status permission", phoneAllowed)
     }
 
     private fun statusText(name: String, enabled: Boolean): String {
