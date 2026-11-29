@@ -1,22 +1,28 @@
 package com.connor.novaisland
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.RemoteInput
 import android.app.Service
+import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadata
 import android.media.session.MediaController
-import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.os.BatteryManager
 import android.os.Build
@@ -29,93 +35,237 @@ import android.provider.Settings
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyManager
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 class IslandService : Service() {
-    private lateinit var windowManager: WindowManager
-    private lateinit var windowParams: WindowManager.LayoutParams
+    private lateinit var wm: WindowManager
+    private lateinit var params: WindowManager.LayoutParams
     private var island: LinearLayout? = null
     private var expanded = false
     private var replyEditing = false
-    private var replyInput: EditText? = null
+    private var downY = 0f
+    private var downX = 0f
+
     private var mediaController: MediaController? = null
     private var mediaTitle = ""
     private var mediaArtist = ""
     private var mediaAlbum = ""
-    private var mediaArtwork: android.graphics.Bitmap? = null
+    private var mediaArtwork: Bitmap? = null
+    private var mediaDuration = 0L
+    private var mediaPosition = 0L
+    private var mediaPositionUpdatedAt = 0L
+    private var mediaPlaying = false
+
     private var callState = TelephonyManager.CALL_STATE_IDLE
     private var callStartedAt = 0L
-    private var telephonyManager: TelephonyManager? = null
+    private var telephony: TelephonyManager? = null
     private var phoneListener: PhoneStateListener? = null
-    private val handler = Handler(Looper.getMainLooper())
 
-    private val refreshTask = object : Runnable {
+    private var batteryLevel = -1
+    private var charging = false
+    private var chargeRemainingMs = -1L
+
+    private var budsConnected = false
+    private var budsName = "AirPods"
+    private var budsAddress = ""
+    private var budsOverall = -1
+    private var budsLeft = -1
+    private var budsRight = -1
+    private var budsCase = -1
+    private var budsPopupUntil = 0L
+    private var budsAutoExpanded = false
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val ticker = object : Runnable {
         override fun run() {
             if (!replyEditing) render()
-            handler.postDelayed(this, 1800L)
+            handler.postDelayed(this, 900L)
+        }
+    }
+
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_BATTERY_CHANGED -> readPhoneBattery(intent)
+                BluetoothDevice.ACTION_ACL_CONNECTED -> onBluetoothConnected(intent)
+                BluetoothDevice.ACTION_ACL_DISCONNECTED -> onBluetoothDisconnected(intent)
+                BT_BATTERY_ACTION -> readBluetoothBattery(intent)
+            }
+            if (!replyEditing) render()
         }
     }
 
     override fun onCreate() {
         super.onCreate()
+        wm = getSystemService(WINDOW_SERVICE) as WindowManager
         createForegroundNotification()
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        registerSystemEvents()
         registerPhoneState()
         if (Settings.canDrawOverlays(this)) {
             createIsland()
-            handler.post(refreshTask)
+            handler.post(ticker)
         } else {
+            Toast.makeText(this, "Allow Nova Island to display over other apps first.", Toast.LENGTH_LONG).show()
             stopSelf()
         }
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return START_STICKY
+    }
+
     private fun createForegroundNotification() {
-        val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) {
+            val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(
-                NotificationChannel("nova_live", "Nova Island", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, "Nova Island", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Keeps Nova Island live activities available"
+                    setShowBadge(false)
+                }
             )
-            val note = Notification.Builder(this, "nova_live")
+            val note = Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle("Nova Island is running")
-                .setContentText("Tap the floating pill to expand it.")
+                .setContentTitle("Nova Island is active")
+                .setContentText("Tap the pill to open your live controls.")
                 .setOngoing(true)
                 .build()
-            startForeground(42, note)
+            startForeground(NOTIFICATION_ID, note)
         }
     }
 
-    private fun registerPhoneState() {
-        if (Build.VERSION.SDK_INT >= 23 &&
-            checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) return
-
+    private fun registerSystemEvents() {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(BT_BATTERY_ACTION)
+        }
         try {
-            telephonyManager = getSystemService(TELEPHONY_SERVICE) as TelephonyManager
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            else @Suppress("DEPRECATION") registerReceiver(receiver, filter)
+        } catch (_: Exception) { }
+        try {
+            val sticky = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            if (sticky != null) readPhoneBattery(sticky)
+        } catch (_: Exception) { }
+    }
+
+    private fun registerPhoneState() {
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            telephony = getSystemService(TELEPHONY_SERVICE) as TelephonyManager
             phoneListener = object : PhoneStateListener() {
                 override fun onCallStateChanged(state: Int, phoneNumber: String?) {
-                    callState = state
-                    if (state == TelephonyManager.CALL_STATE_OFFHOOK && callStartedAt == 0L) {
-                        callStartedAt = SystemClock.elapsedRealtime()
-                    }
+                    if (state == TelephonyManager.CALL_STATE_OFFHOOK && callState != state) callStartedAt = SystemClock.elapsedRealtime()
                     if (state == TelephonyManager.CALL_STATE_IDLE) callStartedAt = 0L
+                    callState = state
                     handler.post { if (!replyEditing) render() }
                 }
             }
             @Suppress("DEPRECATION")
-            telephonyManager?.listen(phoneListener, PhoneStateListener.LISTEN_CALL_STATE)
-        } catch (_: SecurityException) {
-            callState = TelephonyManager.CALL_STATE_IDLE
+            telephony?.listen(phoneListener, PhoneStateListener.LISTEN_CALL_STATE)
+        } catch (_: SecurityException) { }
+    }
+
+    private fun readPhoneBattery(intent: Intent) {
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        batteryLevel = if (level >= 0) (level * 100 / scale).coerceIn(0, 100) else -1
+        val state = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        charging = state == BatteryManager.BATTERY_STATUS_CHARGING
+        chargeRemainingMs = if (charging && Build.VERSION.SDK_INT >= 28) {
+            try { (getSystemService(BATTERY_SERVICE) as BatteryManager).computeChargeTimeRemaining() } catch (_: Exception) { -1L }
+        } else -1L
+    }
+
+    private fun readBluetoothBattery(intent: Intent) {
+        val device = getBluetoothDevice(intent)
+        val name = safeBluetoothName(device)
+        if (!isTargetEarbud(name, device)) return
+        budsConnected = true
+        val overall = intent.getIntExtra(BT_BATTERY_EXTRA, -1)
+        if (overall in 0..100) budsOverall = overall
+        readSeparatedBuds(intent)
+    }
+
+    private fun onBluetoothConnected(intent: Intent) {
+        val device = getBluetoothDevice(intent)
+        val name = safeBluetoothName(device)
+        if (!isTargetEarbud(name, device)) return
+        budsConnected = true
+        budsName = name.ifBlank { "AirPods" }
+        budsAddress = try { device?.address.orEmpty() } catch (_: Exception) { "" }
+        budsPopupUntil = SystemClock.elapsedRealtime() + BUDS_POPUP_MS
+        budsAutoExpanded = !expanded
+        expanded = true
+        readSeparatedBuds(intent)
+    }
+
+    private fun onBluetoothDisconnected(intent: Intent) {
+        val device = getBluetoothDevice(intent)
+        val name = safeBluetoothName(device)
+        val sameDevice = device != null && budsAddress.isNotBlank() && try { device.address == budsAddress } catch (_: Exception) { false }
+        if (isTargetEarbud(name, device) || sameDevice) {
+            budsConnected = false
+            budsOverall = -1
+            budsLeft = -1
+            budsRight = -1
+            budsCase = -1
+        }
+    }
+
+    private fun isTargetEarbud(name: String, device: BluetoothDevice?): Boolean {
+        return name.contains("airpods", true) || name.contains("beats", true) ||
+            (name.isBlank() && device != null && budsAddress.isNotBlank() && safeAddress(device) == budsAddress)
+    }
+
+    private fun getBluetoothDevice(intent: Intent): BluetoothDevice? {
+        return try {
+            if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+            else @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+        } catch (_: Exception) { null }
+    }
+
+    private fun safeBluetoothName(device: BluetoothDevice?): String {
+        if (device == null || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return ""
+        return try { device.name.orEmpty() } catch (_: Exception) { "" }
+    }
+
+    private fun safeAddress(device: BluetoothDevice): String {
+        if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return ""
+        return try { device.address.orEmpty() } catch (_: Exception) { "" }
+    }
+
+    private fun readSeparatedBuds(intent: Intent) {
+        val extras = intent.extras ?: return
+        for (key in extras.keySet()) {
+            val lower = key.lowercase(Locale.ROOT)
+            if (!lower.contains("batt")) continue
+            val number = try { extras.get(key)?.toString()?.toIntOrNull() ?: -1 } catch (_: Exception) { -1 }
+            if (number !in 0..100) continue
+            when {
+                lower.contains("left") -> budsLeft = number
+                lower.contains("right") -> budsRight = number
+                lower.contains("case") -> budsCase = number
+                lower.contains("battery_level") || lower.endsWith("battery") -> budsOverall = number
+            }
         }
     }
 
@@ -123,392 +273,471 @@ class IslandService : Service() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(15), dp(10), dp(15), dp(10))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.rgb(20, 28, 43), Color.rgb(7, 10, 17))
-            ).apply {
-                cornerRadius = dp(30).toFloat()
-                setStroke(dp(1), Color.rgb(53, 70, 96))
-            }
-            elevation = dp(12).toFloat()
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            background = pillBackground()
+            clipToOutline = true
+            elevation = dp(14).toFloat()
             isClickable = true
-            contentDescription = "Nova Island live activity. Double tap to expand."
-            setOnClickListener {
-                expanded = !expanded
-                replyEditing = false
-                render()
+            setOnClickListener { toggleExpanded() }
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { downY = event.rawY; downX = event.rawX; false }
+                    MotionEvent.ACTION_UP -> {
+                        val dy = event.rawY - downY
+                        val dx = event.rawX - downX
+                        if (dy > dp(22) && abs(dy) > abs(dx)) { expanded = true; budsAutoExpanded = false; render(); true }
+                        else if (dy < -dp(28) && expanded) { expanded = false; render(); true }
+                        else false
+                    }
+                    else -> false
+                }
             }
         }
         island = root
+        params = makeParams()
+        render()
+        try { wm.addView(root, params) } catch (_: Exception) { island = null }
+    }
 
-        val statusBarId = resources.getIdentifier("status_bar_height", "dimen", "android")
-        val statusBarHeight = if (statusBarId > 0) resources.getDimensionPixelSize(statusBarId) else dp(26)
-        windowParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+    private fun makeParams(): WindowManager.LayoutParams {
+        val p = WindowManager.LayoutParams(
+            dp(174), WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = statusBarHeight + dp(5)
-        }
+        )
+        p.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        // Align the capsule with the Galaxy A04s Infinity-V cutout, not below the status bar.
+        p.y = cameraPillTop()
+        if (Build.VERSION.SDK_INT >= 28) p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        return p
+    }
 
+    private fun cameraPillTop(): Int {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                val rect = wm.currentWindowMetrics.windowInsets.displayCutout?.boundingRects?.firstOrNull { it.top == 0 }
+                if (rect != null) return max(0, rect.centerY() - dp(21))
+            } catch (_: Exception) { }
+        }
+        return dp(1)
+    }
+
+    private fun pillBackground() = GradientDrawable().apply {
+        setColor(Color.BLACK)
+        cornerRadius = dp(30).toFloat()
+        setStroke(dp(1), Color.rgb(25, 27, 33))
+    }
+
+    private fun panelBackground() = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR,
+        intArrayOf(Color.rgb(8, 9, 13), Color.BLACK)
+    ).apply {
+        cornerRadius = dp(29).toFloat()
+        setStroke(dp(1), Color.rgb(31, 33, 40))
+    }
+
+    private fun toggleExpanded() {
+        expanded = !expanded
+        budsAutoExpanded = false
+        replyEditing = false
         render()
-        windowManager.addView(root, windowParams)
-    }
-
-    private data class DisplayState(
-        val icon: String,
-        val title: String,
-        val detail: String,
-        val kind: String
-    )
-
-    private fun chooseDisplayState(charging: Boolean, batteryLevel: Int): DisplayState {
-        when (callState) {
-            TelephonyManager.CALL_STATE_RINGING ->
-                return DisplayState("☎", "Incoming call", "Your phone is ringing", "call")
-            TelephonyManager.CALL_STATE_OFFHOOK ->
-                return DisplayState("☎", "Call in progress", "Duration  " + callDuration(), "call")
-        }
-
-        if (IslandService.latestTitle.isNotBlank() &&
-            (IslandService.latestCategory == Notification.CATEGORY_MESSAGE ||
-             IslandService.latestCategory == "msg" ||
-             IslandService.latestCategory == Notification.CATEGORY_EMAIL)
-        ) {
-            return DisplayState("✉", IslandService.latestTitle, IslandService.latestText, "message")
-        }
-
-        if (mediaTitle.isNotBlank() && mediaController != null) {
-            val state = mediaController?.playbackState?.state
-            if (state == android.media.session.PlaybackState.STATE_PLAYING ||
-                state == android.media.session.PlaybackState.STATE_BUFFERING ||
-                state == android.media.session.PlaybackState.STATE_CONNECTING
-            ) {
-                return DisplayState("♫", mediaTitle, mediaArtist, "media")
-            }
-        }
-
-        if (charging) {
-            return DisplayState("⚡", "Charging · " + batteryLevel + "%", "Battery is charging", "battery")
-        }
-
-        if (IslandService.latestTitle.isNotBlank()) {
-            return DisplayState("●", IslandService.latestTitle, IslandService.latestText, "notification")
-        }
-
-        if (mediaTitle.isNotBlank()) {
-            return DisplayState("♫", mediaTitle, mediaArtist, "media")
-        }
-
-        return DisplayState("✦", "Nova Island", "Tap to expand", "idle")
-    }
-
-    private fun loadMediaSession() {
-        mediaController = null
-        mediaTitle = ""
-        mediaArtist = ""
-        mediaAlbum = ""
-        mediaArtwork = null
-        try {
-            val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-            val sessions: List<MediaController> = manager.getActiveSessions(
-                ComponentName(this, IslandNotificationListener::class.java)
-            )
-            val selected = sessions.firstOrNull {
-                val state = it.playbackState?.state
-                state == android.media.session.PlaybackState.STATE_PLAYING ||
-                    state == android.media.session.PlaybackState.STATE_BUFFERING
-            } ?: sessions.firstOrNull { it.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().isNotBlank() }
-
-            if (selected != null) {
-                mediaController = selected
-                val metadata = selected.metadata
-                mediaTitle = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
-                mediaArtist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-                    ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST).orEmpty()
-                mediaAlbum = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty()
-                mediaArtwork = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-                    ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-            }
-        } catch (_: SecurityException) {
-            // Notification access has not been granted yet.
-        } catch (_: Exception) {
-            // A media app can disappear while sessions are being read.
-        }
     }
 
     private fun render() {
         val root = island ?: return
-        loadMediaSession()
-
-        val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-            status == BatteryManager.BATTERY_STATUS_FULL
-        val display = chooseDisplayState(charging, level)
-
-        root.removeAllViews()
-        replyInput = null
-
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        loadMedia()
+        if (budsAutoExpanded && SystemClock.elapsedRealtime() > budsPopupUntil) {
+            expanded = false
+            budsAutoExpanded = false
         }
 
-        if (mediaArtwork != null && display.kind == "media") {
-            header.addView(ImageView(this).apply {
+        root.removeAllViews()
+        root.orientation = LinearLayout.VERTICAL
+        root.gravity = Gravity.CENTER
+        replyInput = null
+
+        if (expanded) {
+            params.width = min(resources.displayMetrics.widthPixels - dp(24), dp(430))
+            params.y = dp(3)
+            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            root.background = panelBackground()
+            root.setPadding(dp(16), dp(12), dp(16), dp(12))
+            buildExpanded(root)
+        } else {
+            params.width = dp(174)
+            params.y = cameraPillTop()
+            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            root.background = pillBackground()
+            root.setPadding(dp(10), dp(7), dp(10), dp(7))
+            buildCompact(root)
+        }
+        try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
+    }
+
+    private fun buildCompact(root: LinearLayout) {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        if (mediaArtwork != null && mediaTitle.isNotBlank()) {
+            row.addView(ImageView(this).apply {
                 setImageBitmap(mediaArtwork)
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 clipToOutline = true
-                background = rounded(Color.rgb(36, 45, 62), 10)
-            }, LinearLayout.LayoutParams(dp(39), dp(39)))
+                background = rounded(Color.rgb(25, 28, 35), 7)
+            }, LinearLayout.LayoutParams(dp(24), dp(24)))
         } else {
-            header.addView(TextView(this).apply {
-                text = display.icon
-                textSize = 20f
-                gravity = Gravity.CENTER
-                setTextColor(if (display.kind == "battery") Color.rgb(110, 237, 176) else Color.rgb(105, 220, 255))
-                background = rounded(Color.rgb(28, 40, 59), 13)
-            }, LinearLayout.LayoutParams(dp(39), dp(39)))
+            row.addView(View(this).apply {
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.rgb(47, 210, 136)) }
+            }, LinearLayout.LayoutParams(dp(7), dp(7)))
+        }
+        val centre = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+        centre.addView(View(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.rgb(47, 210, 136)) }
+        }, LinearLayout.LayoutParams(dp(6), dp(6)))
+        row.addView(centre, LinearLayout.LayoutParams(0, dp(26), 1f))
+        row.addView(FaceScanGlyph(this).apply { setColor(Color.rgb(120, 127, 145)) }, LinearLayout.LayoutParams(dp(23), dp(25)))
+        root.addView(row)
+        root.contentDescription = if (mediaTitle.isNotBlank()) "Playing " + mediaTitle + ". Tap or pull down for controls." else "Nova Island. Tap or pull down to expand."
+    }
+
+    private fun buildExpanded(root: LinearLayout) {
+        val cameraLine = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(9)) }
+        cameraLine.addView(View(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.rgb(47, 210, 136)) }
+        }, LinearLayout.LayoutParams(dp(6), dp(6)))
+        cameraLine.addView(FaceScanGlyph(this).apply { setColor(Color.rgb(107, 114, 132)) }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { leftMargin = dp(12) })
+        root.addView(cameraLine)
+
+        if (mediaTitle.isNotBlank()) buildMusic(root)
+        else {
+            addLine(root, activityTitle(), activitySubtitle(), 17f)
         }
 
-        val labels = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), 0, dp(8), 0)
+        if (callState == TelephonyManager.CALL_STATE_RINGING || callState == TelephonyManager.CALL_STATE_OFFHOOK) {
+            divider(root)
+            addLabel(root, "PHONE")
+            addLine(root, if (callState == TelephonyManager.CALL_STATE_RINGING) "Incoming call" else "Call in progress", callDuration(), 12f)
         }
-        labels.addView(text(display.title, 13f, Color.WHITE, true, 1))
-        val subtitle = when (display.kind) {
-            "media" -> if (mediaAlbum.isNotBlank()) display.detail + "  ·  " + mediaAlbum else display.detail
-            else -> display.detail
-        }
-        labels.addView(text(subtitle.ifBlank { "Live activity" }, 10f, Color.rgb(160, 174, 197), false, 1))
-        header.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
 
-        if (display.kind == "media" && mediaController != null) {
-            header.addView(text("▂▄▆▃", 13f, Color.rgb(105, 220, 255), true, 1))
+        // Battery intentionally appears only while the phone is charging.
+        if (charging) {
+            divider(root)
+            addLabel(root, "CHARGING")
+            addLine(root, batteryLevel.toString() + "% battery", if (chargeRemainingMs > 0) formatDuration(chargeRemainingMs) + " until full" else "Charging", 12f)
+        }
+
+        if (budsConnected) buildBuds(root)
+
+        if (latestTitle.isNotBlank()) {
+            divider(root)
+            addLabel(root, if (latestReplyAction != null) "MESSAGE" else "NOTIFICATION")
+            addLine(root, latestTitle, latestText, 12f)
+            if (latestReplyAction != null) buildReply(root)
+        }
+
+        root.addView(TextView(this).apply {
+            text = "Tap to close  ·  swipe up to shrink"
+            textSize = 9f
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(93, 97, 108))
+            setPadding(0, dp(10), 0, 0)
+        })
+    }
+
+    private fun buildMusic(root: LinearLayout) {
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        if (mediaArtwork != null) {
+            top.addView(ImageView(this).apply {
+                setImageBitmap(mediaArtwork)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                clipToOutline = true
+                background = rounded(Color.rgb(26, 29, 38), 12)
+                elevation = dp(5).toFloat()
+            }, LinearLayout.LayoutParams(dp(78), dp(78)))
         } else {
-            header.addView(text(if (expanded) "⌃" else "⌄", 14f, Color.rgb(145, 164, 190), true, 1))
+            top.addView(TextView(this).apply {
+                text = "♫"; textSize = 34f; gravity = Gravity.CENTER
+                setTextColor(Color.rgb(188, 156, 255))
+                background = rounded(Color.rgb(38, 30, 55), 12)
+            }, LinearLayout.LayoutParams(dp(78), dp(78)))
         }
-        root.addView(header)
+        val details = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(13), 0, 0, 0) }
+        details.addView(text(mediaTitle, 19f, Color.WHITE, true))
+        details.addView(text(mediaArtist.ifBlank { "Unknown artist" }, 13f, Color.rgb(167, 169, 180), false))
+        if (mediaAlbum.isNotBlank()) details.addView(text(mediaAlbum, 10f, Color.rgb(110, 115, 130), false))
+        top.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(top)
 
-        if (expanded) {
-            val divider = View(this).apply { setBackgroundColor(Color.rgb(42, 55, 76)) }
-            val dividerParams = LinearLayout.LayoutParams(-1, dp(1))
-            dividerParams.topMargin = dp(11)
-            dividerParams.bottomMargin = dp(9)
-            root.addView(divider, dividerParams)
-
-            when (display.kind) {
-                "media" -> {
-                    addLine(root, "NOW PLAYING", 9f, Color.rgb(105, 220, 255), true)
-                    addLine(root, mediaTitle, 15f, Color.WHITE, true)
-                    addLine(root, listOf(mediaArtist, mediaAlbum).filter { it.isNotBlank() }.joinToString("  ·  "), 11f, Color.rgb(160, 174, 197), false)
-                    val controls = row()
-                    addChip(controls, if (mediaController?.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING) "Ⅱ  Pause" else "▶  Play") {
-                        try {
-                            val state = mediaController?.playbackState?.state
-                            if (state == android.media.session.PlaybackState.STATE_PLAYING) mediaController?.transportControls?.pause()
-                            else mediaController?.transportControls?.play()
-                            handler.postDelayed({ if (!replyEditing) render() }, 350)
-                        } catch (_: Exception) { }
-                    }
-                    addChip(controls, "Next  ›") {
-                        try { mediaController?.transportControls?.skipToNext() } catch (_: Exception) { }
-                    }
-                    root.addView(controls)
-                }
-                "call" -> {
-                    addLine(root, "PHONE", 9f, Color.rgb(105, 220, 255), true)
-                    addLine(root, if (callState == TelephonyManager.CALL_STATE_RINGING) "Incoming call" else "Call in progress", 16f, Color.WHITE, true)
-                    addLine(root, if (callState == TelephonyManager.CALL_STATE_OFFHOOK) "Duration  " + callDuration() else "Answer or decline using your phone app", 11f, Color.rgb(160, 174, 197), false)
-                }
-                else -> {
-                    addLine(root, display.title, 15f, Color.WHITE, true)
-                    addLine(root, display.detail, 11f, Color.rgb(160, 174, 197), false)
-                }
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(5)) }
+        mediaButton(controls, "◀|", dp(42)) { safeMedia { mediaController?.transportControls?.skipToPrevious() } }
+        mediaButton(controls, if (mediaPlaying) "Ⅱ" else "▶", dp(52), true) {
+            safeMedia {
+                if (mediaPlaying) mediaController?.transportControls?.pause() else mediaController?.transportControls?.play()
             }
+        }
+        mediaButton(controls, "|▶", dp(42)) { safeMedia { mediaController?.transportControls?.skipToNext() } }
+        root.addView(controls)
 
-            val batteryManager = getSystemService(BATTERY_SERVICE) as BatteryManager
-            val estimate = if (charging && Build.VERSION.SDK_INT >= 28) batteryManager.computeChargeTimeRemaining() else -1L
-            val batteryText = "BATTERY  " + (if (level >= 0) level.toString() + "%" else "—") +
-                (if (charging) "  ·  Charging" else "  ·  Not charging")
-            addLine(root, batteryText, 11f, Color.rgb(112, 226, 174), true)
-            if (charging && estimate > 0) {
-                addLine(root, "About " + formatDuration(estimate) + " until full", 10f, Color.rgb(160, 174, 197), false)
-            }
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            val pos = currentPosition()
+            progress = if (mediaDuration > 0L) ((pos * 1000L) / mediaDuration).toInt().coerceIn(0, 1000) else 0
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(233, 234, 239))
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(56, 58, 66))
+        }
+        root.addView(bar, LinearLayout.LayoutParams(-1, dp(3)).apply { topMargin = dp(5) })
+        val times = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        times.addView(text(formatTime(currentPosition()), 10f, Color.rgb(190, 191, 200), false), LinearLayout.LayoutParams(0, -2, 1f))
+        times.addView(text(formatTime(mediaDuration), 10f, Color.rgb(190, 191, 200), false))
+        root.addView(times)
+    }
 
-            val action = IslandService.latestReplyAction
-            if (action != null && (display.kind == "message" || display.kind == "notification")) {
-                val input = EditText(this).apply {
-                    hint = "Write a quick reply…"
-                    textSize = 13f
-                    setTextColor(Color.WHITE)
-                    setHintTextColor(Color.rgb(112, 126, 149))
-                    setSingleLine(true)
-                    isFocusableInTouchMode = true
-                    background = rounded(Color.rgb(24, 33, 49), 14)
-                    setPadding(dp(12), dp(8), dp(12), dp(8))
-                    setOnClickListener { enableReplyKeyboard(this) }
-                }
-                val inputParams = LinearLayout.LayoutParams(-1, dp(43))
-                inputParams.topMargin = dp(9)
-                root.addView(input, inputParams)
-                replyInput = input
-                val sendRow = row()
-                addChip(sendRow, "Send reply  ↗") { sendReply(input.text.toString()) }
-                root.addView(sendRow)
-            }
-
-            addLine(root, SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date()), 9f, Color.rgb(112, 126, 149), false)
+    private fun buildBuds(root: LinearLayout) {
+        divider(root)
+        addLabel(root, "ACCESSORY CONNECTED")
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        row.addView(text("◉", 20f, Color.WHITE, true), LinearLayout.LayoutParams(dp(28), dp(30)))
+        row.addView(text(budsName, 14f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(text("CONNECTED", 8f, Color.rgb(60, 218, 143), true))
+        root.addView(row)
+        val split = budsLeft in 0..100 || budsRight in 0..100 || budsCase in 0..100
+        if (split) {
+            val cells = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(7), 0, 0) }
+            addBatteryCell(cells, "LEFT", budsLeft)
+            addBatteryCell(cells, "RIGHT", budsRight)
+            addBatteryCell(cells, "CASE", budsCase)
+            root.addView(cells)
+        } else {
+            val display = if (budsOverall in 0..100) budsOverall.toString() + "%" else "Not provided by accessory"
+            addLine(root, "Battery: " + display, "Separate left / right / case levels depend on earbud firmware support.", 10f)
         }
     }
 
-    private fun enableReplyKeyboard(input: EditText) {
-        try {
-            replyEditing = true
-            windowParams.flags = windowParams.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-            val view = island ?: return
-            windowManager.updateViewLayout(view, windowParams)
-            input.requestFocus()
-            val keyboard = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-            keyboard.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
-        } catch (_: Exception) { }
+    private fun addBatteryCell(parent: LinearLayout, name: String, value: Int) {
+        val cell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+        cell.addView(text(name, 9f, Color.rgb(130, 135, 150), true))
+        cell.addView(text(if (value in 0..100) value.toString() + "%" else "—", 16f, Color.WHITE, true))
+        parent.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
+    }
+
+    private fun buildReply(root: LinearLayout) {
+        val input = EditText(this).apply {
+            hint = "Quick reply…"; textSize = 12f; setSingleLine(true)
+            setTextColor(Color.WHITE); setHintTextColor(Color.rgb(120, 125, 139))
+            background = rounded(Color.rgb(22, 24, 31), 12)
+            setPadding(dp(11), dp(7), dp(11), dp(7))
+            setOnFocusChangeListener { _, focus -> if (focus) setFocusableOverlay(true) }
+        }
+        root.addView(input, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(7) })
+        replyInput = input
+        val send = TextView(this).apply {
+            text = "Send reply"; gravity = Gravity.CENTER; textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.BLACK)
+            background = rounded(Color.rgb(174, 152, 255), 11)
+            setOnClickListener { sendReply(input.text.toString()) }
+        }
+        root.addView(send, LinearLayout.LayoutParams(-2, dp(34)).apply { topMargin = dp(5) })
+    }
+
+    private fun setFocusableOverlay(focusable: Boolean) {
+        replyEditing = focusable
+        params.flags = if (focusable) params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            else params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        try { island?.let { wm.updateViewLayout(it, params) } } catch (_: Exception) { }
     }
 
     private fun sendReply(message: String) {
         val clean = message.trim()
-        if (clean.isEmpty()) {
-            Toast.makeText(this, "Write a message first.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val action = IslandService.latestReplyAction
+        val action = latestReplyAction
         val inputs = action?.remoteInputs
-        if (action == null || inputs.isNullOrEmpty()) {
-            Toast.makeText(this, "This notification does not support quick replies.", Toast.LENGTH_SHORT).show()
+        if (clean.isEmpty() || action == null || inputs.isNullOrEmpty()) {
+            Toast.makeText(this, "This notification does not support a text reply.", Toast.LENGTH_SHORT).show()
             return
         }
-        val textInput = inputs.firstOrNull { it.allowFreeFormInput }
-        if (textInput == null) {
-            Toast.makeText(this, "This app did not provide a text reply action.", Toast.LENGTH_SHORT).show()
-            return
-        }
-
         try {
-            val fillInIntent = Intent()
-            val results = Bundle().apply { putCharSequence(textInput.resultKey, clean) }
-            RemoteInput.addResultsToIntent(inputs, fillInIntent, results)
-            action.actionIntent.send(this, 0, fillInIntent)
-            replyInput?.setText("")
+            val input = inputs.firstOrNull { it.allowFreeFormInput } ?: return
+            val fill = Intent()
+            RemoteInput.addResultsToIntent(inputs, fill, Bundle().apply { putCharSequence(input.resultKey, clean) })
+            action.actionIntent.send(this, 0, fill)
             replyEditing = false
-            val keyboard = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-            keyboard.hideSoftInputFromWindow(replyInput?.windowToken, 0)
-            windowParams.flags = windowParams.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-            val view = island ?: return
-            windowManager.updateViewLayout(view, windowParams)
+            setFocusableOverlay(false)
+            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(replyInput?.windowToken, 0)
             Toast.makeText(this, "Reply sent.", Toast.LENGTH_SHORT).show()
             render()
-        } catch (error: PendingIntent.CanceledException) {
-            Toast.makeText(this, "The reply action expired. Open the notification to reply.", Toast.LENGTH_LONG).show()
-            replyEditing = false
-            render()
         } catch (_: Exception) {
-            Toast.makeText(this, "Could not send this quick reply.", Toast.LENGTH_LONG).show()
             replyEditing = false
-            render()
+            setFocusableOverlay(false)
+            Toast.makeText(this, "Could not send reply. Open the original notification.", Toast.LENGTH_LONG).show()
         }
     }
 
-    private fun addLine(parent: LinearLayout, value: String, size: Float, color: Int, bold: Boolean) {
-        val view = text(value, size, color, bold, 1)
-        val params = LinearLayout.LayoutParams(-1, -2)
-        params.topMargin = dp(5)
-        parent.addView(view, params)
+    private fun mediaButton(parent: LinearLayout, symbol: String, size: Int, main: Boolean = false, action: () -> Unit) {
+        val button = TextView(this).apply {
+            text = symbol; gravity = Gravity.CENTER
+            textSize = if (main) 22f else 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(if (main) Color.BLACK else Color.WHITE)
+            background = rounded(if (main) Color.rgb(235, 236, 241) else Color.TRANSPARENT, 28)
+            setOnClickListener { action(); handler.postDelayed({ if (!replyEditing) render() }, 300L) }
+        }
+        parent.addView(button, LinearLayout.LayoutParams(size, size).apply {
+            leftMargin = dp(11); rightMargin = dp(11)
+        })
     }
 
-    private fun text(value: String, size: Float, color: Int, bold: Boolean, maxLines: Int): TextView {
+    private fun divider(root: LinearLayout) {
+        root.addView(View(this).apply { setBackgroundColor(Color.rgb(34, 36, 44)) },
+            LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(9); bottomMargin = dp(7) })
+    }
+
+    private fun addLabel(root: LinearLayout, value: String) {
+        root.addView(text(value, 9f, Color.rgb(101, 205, 227), true), topMargin(4))
+    }
+
+    private fun addLine(root: LinearLayout, title: String, subtitle: String, size: Float) {
+        root.addView(text(title, size, Color.WHITE, true), topMargin(4))
+        if (subtitle.isNotBlank()) root.addView(text(subtitle, 10f, Color.rgb(157, 161, 175), false), topMargin(2))
+    }
+
+    private fun text(value: String, size: Float, color: Int, bold: Boolean): TextView {
         return TextView(this).apply {
-            text = value
-            textSize = size
-            setTextColor(color)
-            gravity = Gravity.CENTER_VERTICAL
-            this.maxLines = maxLines
-            ellipsize = android.text.TextUtils.TruncateAt.END
+            text = value; textSize = size; setTextColor(color)
             if (bold) typeface = Typeface.DEFAULT_BOLD
+            maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
             setPadding(0, dp(1), 0, dp(1))
         }
     }
 
-    private fun row(): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+    private fun topMargin(value: Int) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(value) }
+    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
+
+    private fun activityTitle(): String {
+        return when {
+            callState == TelephonyManager.CALL_STATE_RINGING -> "Incoming call"
+            callState == TelephonyManager.CALL_STATE_OFFHOOK -> "Call in progress"
+            latestTitle.isNotBlank() -> latestTitle
+            charging -> "Charging " + batteryLevel + "%"
+            else -> "Nova Island"
         }
     }
 
-    private fun addChip(parent: LinearLayout, label: String, action: () -> Unit) {
-        val chip = TextView(this).apply {
-            text = label
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(Color.rgb(211, 232, 250))
-            background = rounded(Color.rgb(29, 43, 63), 13)
-            setPadding(dp(13), dp(9), dp(13), dp(9))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { action() }
+    private fun activitySubtitle(): String {
+        return when {
+            callState == TelephonyManager.CALL_STATE_OFFHOOK -> callDuration()
+            latestText.isNotBlank() -> latestText
+            charging -> "Battery is charging"
+            else -> "Tap to expand"
         }
-        val params = LinearLayout.LayoutParams(-2, -2)
-        params.setMargins(dp(4), dp(8), dp(4), dp(3))
-        parent.addView(chip, params)
     }
 
-    private fun rounded(color: Int, radiusDp: Int): GradientDrawable {
-        return GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(radiusDp).toFloat()
-            setStroke(dp(1), Color.rgb(48, 65, 89))
-        }
+    private fun loadMedia() {
+        try {
+            val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            val sessions = manager.getActiveSessions(ComponentName(this, IslandNotificationListener::class.java))
+            val selected = sessions.firstOrNull { it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING }
+                ?: sessions.firstOrNull { it.playbackState?.state == android.media.session.PlaybackState.STATE_BUFFERING }
+                ?: sessions.firstOrNull { it.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().isNotBlank() }
+            mediaController = selected
+            val data = selected?.metadata
+            mediaTitle = data?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+            mediaArtist = data?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: data?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST).orEmpty()
+            mediaAlbum = data?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty()
+            mediaArtwork = data?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                ?: data?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                ?: data?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+            mediaDuration = data?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+            val playback = selected?.playbackState
+            mediaPlaying = playback?.state == android.media.session.PlaybackState.STATE_PLAYING ||
+                playback?.state == android.media.session.PlaybackState.STATE_BUFFERING
+            mediaPosition = playback?.position ?: 0L
+            mediaPositionUpdatedAt = playback?.lastPositionUpdateTime ?: SystemClock.elapsedRealtime()
+        } catch (_: SecurityException) {
+            mediaController = null; mediaTitle = ""; mediaArtist = ""; mediaAlbum = ""; mediaArtwork = null; mediaPlaying = false
+        } catch (_: Exception) { mediaController = null; mediaPlaying = false }
+    }
+
+    private fun currentPosition(): Long {
+        if (!mediaPlaying) return mediaPosition.coerceAtLeast(0L)
+        return (mediaPosition + SystemClock.elapsedRealtime() - mediaPositionUpdatedAt)
+            .coerceIn(0L, mediaDuration.takeIf { it > 0 } ?: Long.MAX_VALUE)
+    }
+
+    private fun formatTime(ms: Long): String {
+        val sec = ms.coerceAtLeast(0L) / 1000L
+        return String.format(Locale.getDefault(), "%d:%02d", sec / 60L, sec % 60L)
+    }
+
+    private fun formatDuration(ms: Long): String {
+        val minutes = ms.coerceAtLeast(0L) / 60000L
+        return if (minutes >= 60L) (minutes / 60L).toString() + "h " + (minutes % 60L) + "m" else minutes.toString() + " min"
     }
 
     private fun callDuration(): String {
-        if (callStartedAt == 0L) return "Connecting…"
-        val total = ((SystemClock.elapsedRealtime() - callStartedAt) / 1000L).coerceAtLeast(0L)
-        val minutes = total / 60L
-        val seconds = total % 60L
-        return String.format(Locale.getDefault(), "%02d:%02d", minutes, seconds)
+        if (callStartedAt <= 0L) return "Connecting…"
+        val sec = (SystemClock.elapsedRealtime() - callStartedAt) / 1000L
+        return String.format(Locale.getDefault(), "%02d:%02d", sec / 60L, sec % 60L)
     }
 
-    private fun formatDuration(milliseconds: Long): String {
-        val minutes = (milliseconds / 60000L).coerceAtLeast(0L)
-        val hours = minutes / 60L
-        val remainingMinutes = minutes % 60L
-        return if (hours > 0) hours.toString() + " hr " + remainingMinutes + " min" else minutes.toString() + " min"
+    private fun safeMedia(action: () -> Unit) {
+        try { action() } catch (_: Exception) { Toast.makeText(this, "Music control unavailable for this player.", Toast.LENGTH_SHORT).show() }
     }
 
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        try { unregisterReceiver(receiver) } catch (_: Exception) { }
         try {
             @Suppress("DEPRECATION")
-            telephonyManager?.listen(phoneListener, PhoneStateListener.LISTEN_NONE)
+            telephony?.listen(phoneListener, PhoneStateListener.LISTEN_NONE)
         } catch (_: Exception) { }
-        try { island?.let { windowManager.removeView(it) } } catch (_: Exception) { }
+        try { island?.let { wm.removeView(it) } } catch (_: Exception) { }
         island = null
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private class FaceScanGlyph(context: Context) : View(context) {
+        private val d = context.resources.displayMetrics.density
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = 1.5f * d
+            strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+        }
+        private var tint = Color.LTGRAY
+        fun setColor(value: Int) { tint = value; invalidate() }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            paint.color = tint
+            val inset = d * 3f
+            val corner = d * 5f
+            val right = width - inset
+            val bottom = height - inset
+            canvas.drawLine(inset, inset + corner, inset, inset, paint)
+            canvas.drawLine(inset, inset, inset + corner, inset, paint)
+            canvas.drawLine(right - corner, inset, right, inset, paint)
+            canvas.drawLine(right, inset, right, inset + corner, paint)
+            canvas.drawLine(inset, bottom - corner, inset, bottom, paint)
+            canvas.drawLine(inset, bottom, inset + corner, bottom, paint)
+            canvas.drawLine(right - corner, bottom, right, bottom, paint)
+            canvas.drawLine(right, bottom - corner, right, bottom, paint)
+            val cx = width / 2f
+            val cy = height / 2f
+            canvas.drawCircle(cx, cy - 2f * d, 3f * d, paint)
+            canvas.drawArc(RectF(cx - 5f * d, cy - d, cx + 5f * d, cy + 7f * d), 205f, 130f, false, paint)
+        }
+    }
+
     companion object {
+        const val ACTION_STOP = "com.connor.novaisland.STOP"
+        private const val CHANNEL_ID = "nova_live"
+        private const val NOTIFICATION_ID = 42
+        private const val BUDS_POPUP_MS = 6500L
+        private const val BT_BATTERY_ACTION = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"
+        private const val BT_BATTERY_EXTRA = "android.bluetooth.device.extra.BATTERY_LEVEL"
+
         @Volatile var latestTitle = ""
         @Volatile var latestText = ""
         @Volatile var latestCategory = ""
