@@ -303,7 +303,7 @@ class IslandService : Service() {
 
     private fun makeParams(): WindowManager.LayoutParams {
         val p = WindowManager.LayoutParams(
-            dp(72), WindowManager.LayoutParams.WRAP_CONTENT,
+            dp(56), WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -326,7 +326,7 @@ class IslandService : Service() {
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 val rect = wm.currentWindowMetrics.windowInsets.displayCutout?.boundingRects?.firstOrNull { it.top == 0 }
-                if (rect != null) return max(0, rect.centerY() - dp(21))
+                if (rect != null) return max(0, rect.centerY() - dp(13))
             } catch (_: Exception) { }
         }
         return dp(1)
@@ -378,7 +378,7 @@ class IslandService : Service() {
             params.y = cameraPillTop()
             params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
             root.background = pillBackground()
-            root.setPadding(dp(10), dp(7), dp(10), dp(7))
+            root.setPadding(dp(8), dp(1), dp(8), dp(1))
             buildCompact(root)
         }
         try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
@@ -390,13 +390,13 @@ class IslandService : Service() {
             callState != TelephonyManager.CALL_STATE_IDLE -> dp(104)
             charging -> dp(92)
             latestTitle.isNotBlank() && !latestPackage.contains("spotify", true) -> dp(124)
-            else -> dp(72)
+            else -> dp(56)
         }
     }
 
     private fun buildCompact(root: LinearLayout) {
-        root.minimumHeight = dp(28)
-        root.setPadding(if (mediaPlaying) dp(7) else dp(3), dp(3), if (mediaPlaying) dp(9) else dp(3), dp(3))
+        root.minimumHeight = dp(26)
+        root.setPadding(if (mediaPlaying) dp(6) else dp(2), dp(1), if (mediaPlaying) dp(7) else dp(2), dp(1))
 
         // Idle means genuinely empty: no face graphic, no permanent dot, no stale album art.
         when {
