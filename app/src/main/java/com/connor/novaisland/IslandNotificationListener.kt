@@ -12,6 +12,7 @@ class IslandNotificationListener : NotificationListenerService() {
         // Music apps are represented by the active media session, not their persistent
         // playback notification. This prevents a stale Spotify title/artwork after playback stops.
         if (sbn.packageName == packageName ||
+            sbn.packageName == IslandService.mediaPackage ||
             sbn.packageName.contains("spotify", ignoreCase = true) ||
             category == Notification.CATEGORY_TRANSPORT
         ) return
