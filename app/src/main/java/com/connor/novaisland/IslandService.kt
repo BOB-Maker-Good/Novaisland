@@ -56,6 +56,7 @@ class IslandService : Service() {
     private var island: LinearLayout? = null
     private var expanded = false
     private var replyEditing = false
+    private var replyInput: EditText? = null
     private var downY = 0f
     private var downX = 0f
 
