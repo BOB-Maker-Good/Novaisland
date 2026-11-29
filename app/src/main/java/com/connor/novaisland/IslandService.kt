@@ -14,6 +14,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
@@ -223,17 +224,17 @@ class IslandService : Service() {
                 val state = it.playbackState?.state
                 state == android.media.session.PlaybackState.STATE_PLAYING ||
                     state == android.media.session.PlaybackState.STATE_BUFFERING
-            } ?: sessions.firstOrNull { it.metadata?.getString(MediaSession.Metadata.METADATA_KEY_TITLE).orEmpty().isNotBlank() }
+            } ?: sessions.firstOrNull { it.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().isNotBlank() }
 
             if (selected != null) {
                 mediaController = selected
                 val metadata = selected.metadata
                 mediaTitle = metadata?.getString(MediaSession.Metadata.METADATA_KEY_TITLE).orEmpty()
-                mediaArtist = metadata?.getString(MediaSession.Metadata.METADATA_KEY_ARTIST)
-                    ?: metadata?.getString(MediaSession.Metadata.METADATA_KEY_ALBUM_ARTIST).orEmpty()
-                mediaAlbum = metadata?.getString(MediaSession.Metadata.METADATA_KEY_ALBUM).orEmpty()
-                mediaArtwork = metadata?.getBitmap(MediaSession.Metadata.METADATA_KEY_ART)
-                    ?: metadata?.getBitmap(MediaSession.Metadata.METADATA_KEY_ALBUM_ART)
+                mediaArtist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                    ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST).orEmpty()
+                mediaAlbum = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty()
+                mediaArtwork = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                    ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             }
         } catch (_: SecurityException) {
             // Notification access has not been granted yet.
