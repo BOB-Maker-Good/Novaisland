@@ -21,11 +21,33 @@ class IslandNotificationListener : NotificationListenerService() {
         IslandService.latestPackage = sbn.packageName
         IslandService.latestKey = sbn.key
 
-        val actions = notification.actions ?: emptyArray()
-        IslandService.latestReplyAction = actions.firstOrNull { action ->
-            val inputs = action.remoteInputs
-            inputs != null && inputs.any { it.allowFreeFormInput }
+        val replyAction = (notification.actions ?: emptyArray()).firstOrNull { action ->
+            val remote = action.remoteInputs
+            remote != null && remote.any { it.allowFreeFormInput }
         }
+        IslandService.latestReplyAction = replyAction
+
+        // Some earbud companion apps put per-earbud levels in their notification text.
+        val accessoryText = (title + " " + body)
+        if (accessoryText.contains("airpods", ignoreCase = true) ||
+            accessoryText.contains("earbuds", ignoreCase = true) ||
+            accessoryText.contains("airpods pro", ignoreCase = true)
+        ) {
+            parseLevel(accessoryText, Regex("(?i)(left|L)\\D{0,10}(100|[1-9]?\\d)\\s*%"))?.let {
+                IslandService.sharedBudsLeft = it
+            }
+            parseLevel(accessoryText, Regex("(?i)(right|R)\\D{0,10}(100|[1-9]?\\d)\\s*%"))?.let {
+                IslandService.sharedBudsRight = it
+            }
+            parseLevel(accessoryText, Regex("(?i)(case)\\D{0,10}(100|[1-9]?\\d)\\s*%"))?.let {
+                IslandService.sharedBudsCase = it
+            }
+        }
+    }
+
+    private fun parseLevel(text: String, regex: Regex): Int? {
+        val match = regex.find(text) ?: return null
+        return match.groupValues.getOrNull(2)?.toIntOrNull()?.takeIf { it in 0..100 }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
