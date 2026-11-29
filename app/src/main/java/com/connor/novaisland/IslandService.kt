@@ -16,9 +16,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadata
@@ -305,7 +303,7 @@ class IslandService : Service() {
 
     private fun makeParams(): WindowManager.LayoutParams {
         val p = WindowManager.LayoutParams(
-            dp(126), WindowManager.LayoutParams.WRAP_CONTENT,
+            dp(72), WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -371,7 +369,7 @@ class IslandService : Service() {
             root.setPadding(dp(16), dp(12), dp(16), dp(12))
             buildExpanded(root)
         } else {
-            params.width = dp(126)
+            params.width = compactWidth()
             params.y = cameraPillTop()
             params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
             root.background = pillBackground()
@@ -381,40 +379,101 @@ class IslandService : Service() {
         try { wm.updateViewLayout(root, params) } catch (_: Exception) { }
     }
 
-    private fun buildCompact(root: LinearLayout) {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        if (mediaArtwork != null && mediaTitle.isNotBlank()) {
-            row.addView(ImageView(this).apply {
-                setImageBitmap(mediaArtwork)
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                clipToOutline = true
-                background = rounded(Color.rgb(25, 28, 35), 7)
-            }, LinearLayout.LayoutParams(dp(24), dp(24)))
-        } else {
-            row.addView(View(this).apply {
-                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.rgb(47, 210, 136)) }
-            }, LinearLayout.LayoutParams(dp(7), dp(7)))
+    private fun compactWidth(): Int {
+        return when {
+            mediaPlaying && mediaTitle.isNotBlank() -> dp(166)
+            callState != TelephonyManager.CALL_STATE_IDLE -> dp(104)
+            charging -> dp(92)
+            latestTitle.isNotBlank() && !latestPackage.contains("spotify", true) -> dp(124)
+            else -> dp(72)
         }
-        val centre = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
-        centre.addView(View(this).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.rgb(47, 210, 136)) }
-        }, LinearLayout.LayoutParams(dp(6), dp(6)))
-        row.addView(centre, LinearLayout.LayoutParams(0, dp(26), 1f))
-        row.addView(FaceScanGlyph(this).apply { setColor(Color.rgb(120, 127, 145)) }, LinearLayout.LayoutParams(dp(23), dp(25)))
-        root.addView(row)
-        root.contentDescription = if (mediaTitle.isNotBlank()) "Playing " + mediaTitle + ". Tap or pull down for controls." else "Nova Island. Tap or pull down to expand."
+    }
+
+    private fun buildCompact(root: LinearLayout) {
+        root.minimumHeight = dp(28)
+        root.setPadding(if (mediaPlaying) dp(7) else dp(3), dp(3), if (mediaPlaying) dp(9) else dp(3), dp(3))
+
+        // Idle means genuinely empty: no face graphic, no permanent dot, no stale album art.
+        when {
+            mediaPlaying && mediaTitle.isNotBlank() -> {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                if (mediaArtwork != null) {
+                    row.addView(ImageView(this).apply {
+                        setImageBitmap(mediaArtwork)
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        clipToOutline = true
+                        background = rounded(Color.BLACK, 7)
+                    }, LinearLayout.LayoutParams(dp(25), dp(25)))
+                }
+                val title = TextView(this).apply {
+                    text = mediaTitle
+                    textSize = 10f
+                    setTextColor(Color.WHITE)
+                    typeface = Typeface.DEFAULT_BOLD
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(dp(7), 0, dp(6), 0)
+                }
+                row.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(MiniWaveform(this), LinearLayout.LayoutParams(dp(18), dp(22)))
+                root.addView(row)
+            }
+            callState == TelephonyManager.CALL_STATE_RINGING ||
+                callState == TelephonyManager.CALL_STATE_OFFHOOK -> {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                }
+                row.addView(TextView(this).apply {
+                    text = "☎"
+                    textSize = 15f
+                    setTextColor(Color.WHITE)
+                })
+                row.addView(TextView(this).apply {
+                    text = if (callState == TelephonyManager.CALL_STATE_RINGING) "Incoming call" else callDuration()
+                    textSize = 10f
+                    setTextColor(Color.WHITE)
+                    typeface = Typeface.DEFAULT_BOLD
+                    setPadding(dp(6), 0, 0, 0)
+                })
+                root.addView(row)
+            }
+            charging -> {
+                root.addView(TextView(this).apply {
+                    text = "ϟ " + batteryLevel.coerceAtLeast(0) + "%"
+                    textSize = 11f
+                    setTextColor(Color.rgb(135, 225, 181))
+                    typeface = Typeface.DEFAULT_BOLD
+                })
+            }
+            latestTitle.isNotBlank() && !latestPackage.contains("spotify", true) -> {
+                root.addView(TextView(this).apply {
+                    text = "•  " + latestTitle.take(18)
+                    textSize = 10f
+                    setTextColor(Color.WHITE)
+                    typeface = Typeface.DEFAULT_BOLD
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+            }
+            // Nothing active: keep only the empty black camera capsule.
+        }
+        root.contentDescription = when {
+            mediaPlaying -> "Playing " + mediaTitle + ". Tap or pull down for controls."
+            callState != TelephonyManager.CALL_STATE_IDLE -> "Phone call. Tap to expand."
+            charging -> "Charging. Tap to expand."
+            else -> "Nova Island. Empty. Tap or pull down to expand."
+        }
     }
 
     private fun buildExpanded(root: LinearLayout) {
-        val cameraLine = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(9)) }
-        cameraLine.addView(View(this).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.rgb(47, 210, 136)) }
-        }, LinearLayout.LayoutParams(dp(6), dp(6)))
-        cameraLine.addView(FaceScanGlyph(this).apply { setColor(Color.rgb(107, 114, 132)) }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { leftMargin = dp(12) })
-        root.addView(cameraLine)
-
-        if (mediaTitle.isNotBlank()) buildMusic(root)
-        else {
+        if (mediaTitle.isNotBlank() && (mediaPlaying ||
+            mediaController?.playbackState?.state == android.media.session.PlaybackState.STATE_PAUSED)) {
+            buildMusic(root)
+        } else {
             addLine(root, activityTitle(), activitySubtitle(), 17f)
         }
 
@@ -625,7 +684,7 @@ class IslandService : Service() {
             callState == TelephonyManager.CALL_STATE_OFFHOOK -> "Call in progress"
             latestTitle.isNotBlank() -> latestTitle
             charging -> "Charging " + batteryLevel + "%"
-            else -> "Nova Island"
+            else -> "Nothing active"
         }
     }
 
@@ -634,7 +693,7 @@ class IslandService : Service() {
             callState == TelephonyManager.CALL_STATE_OFFHOOK -> callDuration()
             latestText.isNotBlank() -> latestText
             charging -> "Battery is charging"
-            else -> "Tap to expand"
+            else -> "Your island is ready when something happens"
         }
     }
 
@@ -707,33 +766,23 @@ class IslandService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private class FaceScanGlyph(context: Context) : View(context) {
-        private val d = context.resources.displayMetrics.density
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE; strokeWidth = 1.5f * d
-            strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+    private class MiniWaveform(context: Context) : View(context) {
+        private val density = context.resources.displayMetrics.density
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(210, 213, 222)
+            strokeWidth = 1.8f * density
+            strokeCap = android.graphics.Paint.Cap.ROUND
         }
-        private var tint = Color.LTGRAY
-        fun setColor(value: Int) { tint = value; invalidate() }
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            paint.color = tint
-            val inset = d * 3f
-            val corner = d * 5f
-            val right = width - inset
-            val bottom = height - inset
-            canvas.drawLine(inset, inset + corner, inset, inset, paint)
-            canvas.drawLine(inset, inset, inset + corner, inset, paint)
-            canvas.drawLine(right - corner, inset, right, inset, paint)
-            canvas.drawLine(right, inset, right, inset + corner, paint)
-            canvas.drawLine(inset, bottom - corner, inset, bottom, paint)
-            canvas.drawLine(inset, bottom, inset + corner, bottom, paint)
-            canvas.drawLine(right - corner, bottom, right, bottom, paint)
-            canvas.drawLine(right, bottom - corner, right, bottom, paint)
-            val cx = width / 2f
-            val cy = height / 2f
-            canvas.drawCircle(cx, cy - 2f * d, 3f * d, paint)
-            canvas.drawArc(RectF(cx - 5f * d, cy - d, cx + 5f * d, cy + 7f * d), 205f, 130f, false, paint)
+            val heights = floatArrayOf(0.35f, 0.75f, 0.48f, 0.95f, 0.55f)
+            val center = height / 2f
+            val step = width.toFloat() / (heights.size + 1)
+            heights.forEachIndexed { index, amount ->
+                val bar = amount * height * 0.72f
+                val x = (index + 1) * step
+                canvas.drawLine(x, center - bar / 2f, x, center + bar / 2f, paint)
+            }
         }
     }
 
