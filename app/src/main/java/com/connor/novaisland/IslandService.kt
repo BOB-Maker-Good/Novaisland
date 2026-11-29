@@ -317,6 +317,11 @@ class IslandService : Service() {
         return p
     }
 
+    private fun statusBarOffset(): Int {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else dp(24)
+    }
+
     private fun cameraPillTop(): Int {
         if (Build.VERSION.SDK_INT >= 30) {
             try {
@@ -363,7 +368,7 @@ class IslandService : Service() {
 
         if (expanded) {
             params.width = min(resources.displayMetrics.widthPixels - dp(24), dp(430))
-            params.y = dp(3)
+            params.y = statusBarOffset() + dp(4)
             params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
             root.background = panelBackground()
             root.setPadding(dp(16), dp(12), dp(16), dp(12))
@@ -381,7 +386,7 @@ class IslandService : Service() {
 
     private fun compactWidth(): Int {
         return when {
-            mediaPlaying && mediaTitle.isNotBlank() -> dp(166)
+            mediaPlaying && mediaTitle.isNotBlank() -> dp(126)
             callState != TelephonyManager.CALL_STATE_IDLE -> dp(104)
             charging -> dp(92)
             latestTitle.isNotBlank() && !latestPackage.contains("spotify", true) -> dp(124)
