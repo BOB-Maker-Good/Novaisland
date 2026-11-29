@@ -374,7 +374,8 @@ class IslandService : Service() {
         try {
             replyEditing = true
             windowParams.flags = windowParams.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-            windowManager.updateViewLayout(island, windowParams)
+            val view = island ?: return
+            windowManager.updateViewLayout(view, windowParams)
             input.requestFocus()
             val keyboard = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
             keyboard.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
@@ -409,7 +410,8 @@ class IslandService : Service() {
             val keyboard = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
             keyboard.hideSoftInputFromWindow(replyInput?.windowToken, 0)
             windowParams.flags = windowParams.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-            windowManager.updateViewLayout(island, windowParams)
+            val view = island ?: return
+            windowManager.updateViewLayout(view, windowParams)
             Toast.makeText(this, "Reply sent.", Toast.LENGTH_SHORT).show()
             render()
         } catch (error: PendingIntent.CanceledException) {
