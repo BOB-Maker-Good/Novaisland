@@ -7,17 +7,25 @@ import android.service.notification.StatusBarNotification
 class IslandNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val notification = sbn.notification
+        val category = notification.category.orEmpty()
+
+        // Music apps are represented by the active media session, not their persistent
+        // playback notification. This prevents a stale Spotify title/artwork after playback stops.
+        if (sbn.packageName == packageName ||
+            sbn.packageName.contains("spotify", ignoreCase = true) ||
+            category == Notification.CATEGORY_TRANSPORT
+        ) return
+
         val extras = notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val body = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
             ?.takeIf { it.isNotBlank() }
             ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-
-        if (sbn.packageName == packageName || title.isBlank()) return
+        if (title.isBlank()) return
 
         IslandService.latestTitle = title
         IslandService.latestText = body
-        IslandService.latestCategory = notification.category.orEmpty()
+        IslandService.latestCategory = category
         IslandService.latestPackage = sbn.packageName
         IslandService.latestKey = sbn.key
 
@@ -27,11 +35,11 @@ class IslandNotificationListener : NotificationListenerService() {
         }
         IslandService.latestReplyAction = replyAction
 
-        // Some earbud companion apps put per-earbud levels in their notification text.
-        val accessoryText = (title + " " + body)
+        // Some companion apps include individual earbud battery values in their notification.
+        val accessoryText = title + " " + body
         if (accessoryText.contains("airpods", ignoreCase = true) ||
             accessoryText.contains("earbuds", ignoreCase = true) ||
-            accessoryText.contains("airpods pro", ignoreCase = true)
+            accessoryText.contains("beats", ignoreCase = true)
         ) {
             parseLevel(accessoryText, Regex("(?i)(left|L)\\D{0,10}(100|[1-9]?\\d)\\s*%"))?.let {
                 IslandService.sharedBudsLeft = it
