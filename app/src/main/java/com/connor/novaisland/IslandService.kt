@@ -224,6 +224,9 @@ class IslandService : Service() {
         val sameDevice = device != null && budsAddress.isNotBlank() && try { device.address == budsAddress } catch (_: Exception) { false }
         if (isTargetEarbud(name, device) || sameDevice) {
             budsConnected = false
+            sharedBudsLeft = -1
+            sharedBudsRight = -1
+            sharedBudsCase = -1
             budsOverall = -1
             budsLeft = -1
             budsRight = -1
@@ -301,7 +304,7 @@ class IslandService : Service() {
 
     private fun makeParams(): WindowManager.LayoutParams {
         val p = WindowManager.LayoutParams(
-            dp(174), WindowManager.LayoutParams.WRAP_CONTENT,
+            dp(126), WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -367,7 +370,7 @@ class IslandService : Service() {
             root.setPadding(dp(16), dp(12), dp(16), dp(12))
             buildExpanded(root)
         } else {
-            params.width = dp(174)
+            params.width = dp(126)
             params.y = cameraPillTop()
             params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
             root.background = pillBackground()
