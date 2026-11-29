@@ -107,14 +107,14 @@ class MainActivity : Activity() {
         page.addView(TextView(this).apply {
             text = "Music with album art and play / pause · message previews and supported quick replies · call status and duration · battery percentage and charging estimate."
             textSize = 14f
-            lineSpacing = dp(5).toFloat()
+            setLineSpacing(dp(5).toFloat(), 1f)
             setTextColor(Color.rgb(164, 176, 197))
             setPadding(dp(2), 0, dp(2), dp(14))
         })
         page.addView(TextView(this).apply {
             text = "The pill is positioned below the status bar so your signal, Bluetooth and battery icons stay visible. Some features depend on the app sending a supported Android notification action."
             textSize = 12f
-            lineSpacing = dp(4).toFloat()
+            setLineSpacing(dp(4).toFloat(), 1f)
             setTextColor(Color.rgb(112, 126, 149))
         })
 
