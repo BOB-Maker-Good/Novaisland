@@ -494,6 +494,9 @@ class IslandService : Service() {
     }
 
     private fun buildBuds(root: LinearLayout) {
+        if (sharedBudsLeft in 0..100) budsLeft = sharedBudsLeft
+        if (sharedBudsRight in 0..100) budsRight = sharedBudsRight
+        if (sharedBudsCase in 0..100) budsCase = sharedBudsCase
         divider(root)
         addLabel(root, "ACCESSORY CONNECTED")
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -744,5 +747,8 @@ class IslandService : Service() {
         @Volatile var latestPackage = ""
         @Volatile var latestKey = ""
         @Volatile var latestReplyAction: Notification.Action? = null
+        @Volatile var sharedBudsLeft: Int = -1
+        @Volatile var sharedBudsRight: Int = -1
+        @Volatile var sharedBudsCase: Int = -1
     }
 }
