@@ -709,6 +709,16 @@ class IslandService : Service() {
                 ?: sessions.firstOrNull { it.playbackState?.state == android.media.session.PlaybackState.STATE_BUFFERING }
                 ?: sessions.firstOrNull { it.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().isNotBlank() }
             mediaController = selected
+            mediaPackage = selected?.packageName.orEmpty()
+            // A media session is shown as a player, never duplicated as a notification.
+            if (mediaPackage.isNotBlank() && latestPackage == mediaPackage) {
+                latestTitle = ""
+                latestText = ""
+                latestCategory = ""
+                latestPackage = ""
+                latestKey = ""
+                latestReplyAction = null
+            }
             val data = selected?.metadata
             mediaTitle = data?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
             mediaArtist = data?.getString(MediaMetadata.METADATA_KEY_ARTIST)
@@ -724,8 +734,8 @@ class IslandService : Service() {
             mediaPosition = playback?.position ?: 0L
             mediaPositionUpdatedAt = playback?.lastPositionUpdateTime ?: SystemClock.elapsedRealtime()
         } catch (_: SecurityException) {
-            mediaController = null; mediaTitle = ""; mediaArtist = ""; mediaAlbum = ""; mediaArtwork = null; mediaPlaying = false
-        } catch (_: Exception) { mediaController = null; mediaPlaying = false }
+            mediaController = null; mediaPackage = ""; mediaTitle = ""; mediaArtist = ""; mediaAlbum = ""; mediaArtwork = null; mediaPlaying = false
+        } catch (_: Exception) { mediaController = null; mediaPackage = ""; mediaPlaying = false }
     }
 
     private fun currentPosition(): Long {
@@ -798,6 +808,7 @@ class IslandService : Service() {
         private const val BT_BATTERY_ACTION = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"
         private const val BT_BATTERY_EXTRA = "android.bluetooth.device.extra.BATTERY_LEVEL"
 
+        @Volatile var mediaPackage = ""
         @Volatile var latestTitle = ""
         @Volatile var latestText = ""
         @Volatile var latestCategory = ""
