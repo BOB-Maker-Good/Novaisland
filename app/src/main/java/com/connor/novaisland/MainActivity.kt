@@ -1,5 +1,6 @@
 package com.connor.novaisland
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,194 +11,166 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
-import android.view.View
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
 class MainActivity : Activity() {
-    private lateinit var root: LinearLayout
     private lateinit var overlayStatus: TextView
     private lateinit var notificationStatus: TextView
+    private lateinit var bluetoothStatus: TextView
+    private lateinit var phoneStatus: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(8, 11, 18)
-        window.navigationBarColor = Color.rgb(8, 11, 18)
-        window.decorView.systemUiVisibility = 0
-
+        window.statusBarColor = Color.rgb(7, 8, 12)
+        window.navigationBarColor = Color.rgb(7, 8, 12)
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(28), dp(22), dp(26))
-            setBackgroundColor(Color.rgb(8, 11, 18))
+            setPadding(dp(22), dp(27), dp(22), dp(30))
+            setBackgroundColor(Color.rgb(7, 8, 12))
         }
-        root = page
 
-        page.addView(TextView(this).apply {
-            text = "NOVA"
-            textSize = 13f
-            letterSpacing = 0.28f
-            setTextColor(Color.rgb(105, 220, 255))
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        page.addView(TextView(this).apply {
-            text = "Island"
-            textSize = 36f
-            setTextColor(Color.WHITE)
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
-            setPadding(0, dp(2), 0, dp(4))
-        })
-        page.addView(TextView(this).apply {
-            text = "Your phone, with a smarter live pill."
-            textSize = 15f
-            setTextColor(Color.rgb(164, 176, 197))
-            setPadding(0, 0, 0, dp(22))
+        page.addView(label("N O V A   /   D Y N A M I C   I S L A N D", 10f, Color.rgb(92, 204, 229), true))
+        page.addView(label("Nova Island", 34f, Color.WHITE, true).apply { setPadding(0, dp(8), 0, dp(3)) })
+        page.addView(label("A live pill built around your Galaxy A04s camera.", 14f, Color.rgb(160, 165, 179), false).apply {
+            setPadding(0, 0, 0, dp(20))
         })
 
-        val statusCard = card()
-        statusCard.addView(TextView(this).apply {
-            text = "SETUP"
-            textSize = 11f
-            letterSpacing = 0.15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.rgb(105, 220, 255))
-        })
-        overlayStatus = statusLine(statusCard, "Display over other apps")
-        notificationStatus = statusLine(statusCard, "Notification access")
-        page.addView(statusCard)
+        val status = card()
+        status.addView(label("SETUP STATUS", 10f, Color.rgb(92, 204, 229), true))
+        overlayStatus = statusLine(status)
+        notificationStatus = statusLine(status)
+        bluetoothStatus = statusLine(status)
+        phoneStatus = statusLine(status)
+        page.addView(status)
 
-        addSectionTitle(page, "MAKE IT LIVE")
-        addAction(page, "Allow overlay", "Lets Nova sit below your status icons.") {
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        page.addView(section("TURN ON THE FEATURES"))
+        addAction(page, "1  ·  Display over other apps", "Places the black pill over the camera cutout.") {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
         }
-        addAction(page, "Enable notification access", "Needed for music sessions, previews and quick replies.") {
+        addAction(page, "2  ·  Notification access", "Reads media controls and notifications. Reply only appears when an app supplies a reply action.") {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
-        addAction(page, "Start Nova Island", "Keep the live pill running on top of your apps.") {
-            if (!Settings.canDrawOverlays(this)) {
-                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        addAction(page, "3  ·  Bluetooth accessories", "Needed to detect AirPods / earbuds and any battery values Android shares.") {
+            if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), REQUEST_BLUETOOTH)
             } else {
-                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 203)
-                    Toast.makeText(this, "Allow notifications, then tap Start Nova Island again.", Toast.LENGTH_LONG).show()
-                } else {
-                    val intent = Intent(this, IslandService::class.java)
-                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
-                    Toast.makeText(this, "Nova Island started.", Toast.LENGTH_SHORT).show()
-                }
+                Toast.makeText(this, "Bluetooth access is already allowed.", Toast.LENGTH_SHORT).show()
             }
         }
-        addAction(page, "Stop Nova Island", "Remove the floating pill.") {
+        addAction(page, "4  ·  Phone call status", "Optional. Shows incoming calls and call duration.") {
+            if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.READ_PHONE_STATE), REQUEST_PHONE)
+            } else {
+                Toast.makeText(this, "Call status permission is already allowed.", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        page.addView(section("START / STOP"))
+        addAction(page, "START NOVA ISLAND", "Tap the compact camera pill to expand it, or pull it down.") {
+            if (!Settings.canDrawOverlays(this)) {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
+            } else if (!hasNotificationAccess()) {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                Toast.makeText(this, "Enable Nova Island notification access, then start it.", Toast.LENGTH_LONG).show()
+            } else {
+                val intent = Intent(this, IslandService::class.java)
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+                Toast.makeText(this, "Nova Island started.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        addAction(page, "STOP NOVA ISLAND", "Remove the floating pill.") {
             stopService(Intent(this, IslandService::class.java))
             Toast.makeText(this, "Nova Island stopped.", Toast.LENGTH_SHORT).show()
         }
 
-        addSectionTitle(page, "WHAT IT CAN SHOW")
-        page.addView(TextView(this).apply {
-            text = "Music with album art and play / pause · message previews and supported quick replies · call status and duration · battery percentage and charging estimate."
-            textSize = 14f
-            setLineSpacing(dp(5).toFloat(), 1f)
-            setTextColor(Color.rgb(164, 176, 197))
-            setPadding(dp(2), 0, dp(2), dp(14))
-        })
-        page.addView(TextView(this).apply {
-            text = "The pill is positioned below the status bar so your signal, Bluetooth and battery icons stay visible. Some features depend on the app sending a supported Android notification action."
-            textSize = 12f
-            setLineSpacing(dp(4).toFloat(), 1f)
-            setTextColor(Color.rgb(112, 126, 149))
-        })
+        page.addView(section("A NOTE ABOUT YOUR PHONE"))
+        page.addView(label(
+            "The face-scan mark is a visual accent, not a way to read Samsung's lock-screen face or fingerprint unlock. Android keeps real biometric authentication inside its protected system UI. AirPods left / right / case percentages appear only when the earbuds or their companion service share those separate values with Android.",
+            11f, Color.rgb(119, 125, 141), false
+        ).apply { setLineSpacing(dp(4).toFloat(), 1f) })
 
-        val scroll = ScrollView(this).apply {
-            isFillViewport = true
-            setBackgroundColor(Color.rgb(8, 11, 18))
-            addView(page)
-        }
+        val scroll = ScrollView(this).apply { isFillViewport = true; addView(page) }
         setContentView(scroll)
-        refreshStatuses()
+        refreshStatus()
     }
 
     override fun onResume() {
         super.onResume()
-        if (::overlayStatus.isInitialized) refreshStatuses()
+        if (::overlayStatus.isInitialized) refreshStatus()
     }
 
-    private fun refreshStatuses() {
-        overlayStatus.text = statusText("Overlay permission", Settings.canDrawOverlays(this))
-        val enabledListeners = android.provider.Settings.Secure.getString(contentResolver, "enabled_notification_listeners").orEmpty()
-        notificationStatus.text = statusText("Notification access", enabledListeners.contains(packageName))
+    private fun hasNotificationAccess(): Boolean {
+        val list = Settings.Secure.getString(contentResolver, "enabled_notification_listeners").orEmpty()
+        return list.contains(packageName)
     }
 
-    private fun statusText(name: String, enabled: Boolean): String {
-        return (if (enabled) "●  " else "○  ") + name + (if (enabled) "  ·  READY" else "  ·  NOT SET")
+    private fun refreshStatus() {
+        overlayStatus.text = stateLine("Overlay permission", Settings.canDrawOverlays(this))
+        notificationStatus.text = stateLine("Notification access", hasNotificationAccess())
+        val bt = Build.VERSION.SDK_INT < 31 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        bluetoothStatus.text = stateLine("Bluetooth accessories", bt)
+        val phone = checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+        phoneStatus.text = stateLine("Call status", phone)
     }
 
-    private fun card(): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(15), dp(16), dp(15))
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(Color.rgb(18, 24, 37))
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), Color.rgb(38, 51, 72))
-            }
-            val lp = LinearLayout.LayoutParams(-1, -2)
-            lp.bottomMargin = dp(20)
-            layoutParams = lp
+    private fun stateLine(name: String, ready: Boolean): String {
+        return (if (ready) "●  " else "○  ") + name + if (ready) "   READY" else "   OPTIONAL / NOT SET"
+    }
+
+    private fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(15), dp(14), dp(15), dp(14))
+        background = rounded(Color.rgb(17, 20, 29), 19, Color.rgb(38, 43, 56))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18) }
+    }
+
+    private fun statusLine(parent: LinearLayout): TextView {
+        return label("Checking…", 11f, Color.rgb(176, 183, 198), false).apply {
+            setPadding(0, dp(8), 0, 0)
+            parent.addView(this)
         }
     }
 
-    private fun statusLine(parent: LinearLayout, initial: String): TextView {
-        val view = TextView(this).apply {
-            text = initial
-            textSize = 12f
-            setTextColor(Color.rgb(180, 192, 211))
-            setPadding(0, dp(9), 0, 0)
-        }
-        parent.addView(view)
-        return view
-    }
-
-    private fun addSectionTitle(parent: LinearLayout, text: String) {
-        parent.addView(TextView(this).apply {
-            this.text = text
-            textSize = 11f
-            letterSpacing = 0.16f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.rgb(105, 220, 255))
-            setPadding(dp(2), dp(3), 0, dp(8))
-        })
+    private fun section(value: String) = label(value, 10f, Color.rgb(92, 204, 229), true).apply {
+        letterSpacing = 0.15f
+        setPadding(dp(2), dp(4), 0, dp(9))
     }
 
     private fun addAction(parent: LinearLayout, title: String, detail: String, action: () -> Unit) {
         val item = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(15), dp(13), dp(15), dp(13))
+            background = rounded(Color.rgb(16, 19, 27), 15, Color.rgb(34, 39, 52))
             isClickable = true
             isFocusable = true
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(Color.rgb(18, 24, 37))
-                cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), Color.rgb(34, 45, 64))
-            }
             setOnClickListener { action() }
         }
-        item.addView(TextView(this).apply {
-            text = title
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-        })
-        item.addView(TextView(this).apply {
-            text = detail
-            textSize = 12f
-            setTextColor(Color.rgb(144, 158, 181))
-            setPadding(0, dp(4), 0, 0)
-        })
-        val lp = LinearLayout.LayoutParams(-1, -2)
-        lp.bottomMargin = dp(9)
-        parent.addView(item, lp)
+        item.addView(label(title, 14f, Color.WHITE, true))
+        item.addView(label(detail, 11f, Color.rgb(145, 151, 167), false).apply { setPadding(0, dp(4), 0, 0) })
+        parent.addView(item, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+    }
+
+    private fun label(value: String, size: Float, color: Int, bold: Boolean) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
+
+    private fun rounded(color: Int, radius: Int, stroke: Int) = android.graphics.drawable.GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+        setStroke(dp(1), stroke)
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    companion object {
+        private const val REQUEST_BLUETOOTH = 301
+        private const val REQUEST_PHONE = 302
+    }
 }
