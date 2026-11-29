@@ -278,7 +278,7 @@ class IslandService : Service() {
             setPadding(dp(10), dp(7), dp(10), dp(7))
             background = pillBackground()
             clipToOutline = true
-            elevation = dp(14).toFloat()
+            elevation = dp(1).toFloat()
             isClickable = true
             setOnClickListener { toggleExpanded() }
             setOnTouchListener { _, event ->
@@ -328,9 +328,9 @@ class IslandService : Service() {
     }
 
     private fun pillBackground() = GradientDrawable().apply {
+        // Pure black, no outline: it visually merges with the Galaxy A04s camera notch.
         setColor(Color.BLACK)
         cornerRadius = dp(30).toFloat()
-        setStroke(dp(1), Color.rgb(25, 27, 33))
     }
 
     private fun panelBackground() = GradientDrawable(
@@ -470,8 +470,7 @@ class IslandService : Service() {
     }
 
     private fun buildExpanded(root: LinearLayout) {
-        if (mediaTitle.isNotBlank() && (mediaPlaying ||
-            mediaController?.playbackState?.state == android.media.session.PlaybackState.STATE_PAUSED)) {
+        if (mediaTitle.isNotBlank() && mediaPlaying) {
             buildMusic(root)
         } else {
             addLine(root, activityTitle(), activitySubtitle(), 17f)
