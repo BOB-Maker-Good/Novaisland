@@ -229,7 +229,7 @@ class IslandService : Service() {
             if (selected != null) {
                 mediaController = selected
                 val metadata = selected.metadata
-                mediaTitle = metadata?.getString(MediaSession.Metadata.METADATA_KEY_TITLE).orEmpty()
+                mediaTitle = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
                 mediaArtist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
                     ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST).orEmpty()
                 mediaAlbum = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty()
